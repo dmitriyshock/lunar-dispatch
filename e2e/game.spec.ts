@@ -4,7 +4,8 @@ test('полный рейс, блокировка и сохранение', asyn
   const errors: string[] = []
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
   await page.goto('/')
-  await expect(page.getByText('Карта маршрутов')).toBeVisible()
+  await page.getByRole('button', { name: /Начать экспедицию|Продолжить/ }).click()
+  await expect(page.getByText('Море Дождей', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: /ЗАПУСТИТЬ ДОСТАВКУ/ })).toBeEnabled()
   await page.getByRole('button', { name: /ЗАПУСТИТЬ ДОСТАВКУ/ }).click()
   await expect(page.getByText('ДОСТАВКА В ПУТИ')).toBeVisible()
@@ -12,7 +13,7 @@ test('полный рейс, блокировка и сохранение', asyn
   await page.getByRole('button', { name: '+1 час' }).click()
   await page.getByRole('button', { name: '+1 час' }).click()
   await page.getByRole('button', { name: '+1 час' }).click()
-  await page.getByRole('button', { name: 'Заказы 9' }).click()
+  await page.getByRole('button', { name: /Заказы/ }).click()
   await expect(page.getByText('доставлен').first()).toBeVisible()
   await page.getByText('Буровые штанги').click()
   await expect(page.getByText('Запуск заблокирован')).toBeVisible()
