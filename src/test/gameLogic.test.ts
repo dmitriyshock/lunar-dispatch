@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { createNewGame, routes } from '../data'
+import { LunarDatabase, loadGame, saveGame } from '../db'
+import { advanceGame, createDelivery, forecastDelivery } from '../gameLogic'
+import type { Order, Rover } from '../types'
+
+describe('игровые ограничения и расчёты', () => {
+  const game = createNewGame(42)
+  const scout = game.rovers.find(r => r.kind === 'scout')!
+  const hauler = game.rovers.find(r => r.kind === 'hauler')!
+  const simpleOrder = game.orders.find(o => o.id === 'o1')!
+  const heavyOrder = game.orders.find(o => o.id === 'o3')!
+
+  it('не разрешает груз тяжелее грузоподъёмности', () => {
+    const result = forecastDelivery(heavyOrder, scout, routes.find(r => r.stationId === heavyOrder.stationId)!, 0)
+    expect(result.canLaunch).toBe(false)
+    expect(result.reasons.join(' ')).toContain('тяжелее')
+  })
+
+  it('не разрешает выезд при недостаточной батарее', () => {
+    const depleted = { ...scout, battery: 12 }
+    const result = forecastDelivery(simpleOrder, depleted, routes.find(r => r.stationId === simpleOrder.stationId)!, 0)
+    expect(result.canLaunch).toBe(false)
+    expect(result.reasons.join(' ')).toContain('батареи')
+  })
+
+  it('тяжёлый груз увеличивает расход и длительность', () => {
+    const light = { ...simpleOrder, weight: 20 }
+    const heavy = { ...simpleOrder, weight: 120 }
+    const route = routes.find(r => r.stationId === simpleOrder.stationId)!
+    const a = forecastDelivery(light, hauler, route, 0)
+    const b = forecastDelivery(heavy, hauler, route, 0)
+    expect(b.energyCost).toBeGreaterThan(a.energyCost)
+    expect(b.duration).toBeGreaterThan(a.duration)
+  })
+
+  it('опасная зона повышает риск и расход', () => {
+    const plain = routes.find(r => r.terrain === 'plain')!
+    const shadow = routes.find(r => r.terrain === 'shadow')!
+    const base: Order = { ...simpleOrder, stationId: plain.stationId, risk: .05 }
+    const a = forecastDelivery(base, hauler, plain, 0)
+    const b = forecastDelivery({ ...base, stationId: shadow.stationId }, hauler, shadow, 0)
+    expect(b.risk).toBeGreaterThan(a.risk)
+    expect(b.energyCost).toBeGreaterThan(a.energyCost)
+  })
+
+  it('занятый ровер нельзя назначить повторно', () => {
+    const busy: Rover = { ...scout, status: 'delivery' }
+    const result = forecastDelivery(simpleOrder, busy, routes.find(r => r.stationId === simpleOrder.stationId)!, 0)
+    expect(result.canLaunch).toBe(false)
+    expect(result.reasons.join(' ')).toContain('занят')
+  })
+
+  it('завершение доставки обновляет батарею, деньги, рейтинг и статусы', () => {
+    const snapshot = createNewGame(42)
+    const order = snapshot.orders.find(o => o.id === 'o1')!
+    const rover = snapshot.rovers.find(r => r.id === 'rv-scout')!
+    const route = routes.find(r => r.stationId === order.stationId)!
+    const forecast = forecastDelivery(order, rover, route, 0)
+    const delivery = createDelivery(snapshot, order, rover, route, forecast)
+    delivery.incident = false
+    snapshot.deliveries.push(delivery); order.status = 'in_transit'; rover.status = 'delivery'
+    const result = advanceGame(snapshot, delivery.returnAt + 1)
+    expect(result.orders.find(o => o.id === order.id)?.status).toBe('delivered')
+    expect(result.rovers.find(r => r.id === rover.id)?.status).toBe('ready')
+    expect(result.rovers.find(r => r.id === rover.id)?.battery).toBeLessThan(100)
+    expect(result.gameState.credits).toBeGreaterThan(snapshot.gameState.credits)
+    expect(result.gameState.rating).toBeGreaterThan(snapshot.gameState.rating)
+  })
+
+  it('просроченный заказ снижает рейтинг ровно один раз', () => {
+    const snapshot = createNewGame()
+    const deadline = snapshot.orders[0].deadline
+    const once = advanceGame(snapshot, deadline + 1)
+    const twice = advanceGame(once, deadline + 20)
+    expect(once.orders[0].status).toBe('expired')
+    expect(twice.gameState.rating).toBe(once.gameState.rating)
+  })
+})
+
+describe('IndexedDB', () => {
+  const databases: LunarDatabase[] = []
+  afterEach(async () => { for (const database of databases) { database.close(); await database.delete() } databases.length = 0 })
+
+  it('восстанавливает сохранённую игру после повторной загрузки', async () => {
+    const database = new LunarDatabase(`test-${crypto.randomUUID()}`); databases.push(database)
+    const snapshot = createNewGame(); snapshot.gameState.credits = 7777; snapshot.rovers[0].battery = 43
+    await saveGame(snapshot, database)
+    const restored = await loadGame(database)
+    expect(restored.gameState.credits).toBe(7777)
+    expect(restored.rovers.find(r => r.id === snapshot.rovers[0].id)?.battery).toBe(43)
+    expect(restored.orders).toHaveLength(10)
+  })
+})
