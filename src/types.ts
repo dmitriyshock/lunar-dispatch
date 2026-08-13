@@ -9,7 +9,7 @@ export type Difficulty = 'relaxed' | 'standard' | 'veteran'
 export interface GameSettings { difficulty: Difficulty; simulationSpeed: 1 | 2 | 4; reducedMotion: boolean; dynamicOrders: boolean; tooltips: boolean }
 
 export interface Station { id: string; name: string; code: string; x: number; y: number; terrain: Terrain; description: string }
-export interface Route { id: string; stationId: string; distance: number; terrain: Terrain; danger: number; path: string; label: string }
+export interface Route { id: string; stationId: string; distance: number; terrain: Terrain; danger: number; path: string; label: string; controlX?: number; controlY?: number }
 export interface Rover { id: string; name: string; kind: RoverKind; model?: string; battery: number; capacity: number; speed: number; energyRate: number; status: RoverStatus; condition: number; upgrades: RoverUpgrades }
 export interface RoverCatalogItem { id: string; name: string; model: string; kind: RoverKind; price: number; capacity: number; speed: number; energyRate: number; description: string; trait: string }
 export interface Order { id: string; title: string; cargo: string; stationId: string; sector?: number; weight: number; reward: number; deadline: number; urgency: 'standard' | 'priority' | 'critical'; risk: number; status: OrderStatus }

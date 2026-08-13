@@ -80,8 +80,10 @@ export function advanceGame(input: GameSnapshot, targetTime: number): GameSnapsh
         state.events.unshift({ id: `evt-fail-${delivery.id}`, time: delivery.arriveAt, tone: 'danger', title: 'Доставка сорвана', detail: delivery.incident ? `${rover.name}: повреждение груза на опасном участке.` : 'Груз прибыл после дедлайна.' })
       } else {
         order.status = 'delivered'; delivery.status = 'returning'; rover.status = 'returning'
-        state.gameState.credits += delivery.reward; state.gameState.score += Math.round(delivery.reward * (1 + delivery.risk)); state.gameState.rating = Math.min(100, state.gameState.rating + 2)
-        state.events.unshift({ id: `evt-ok-${delivery.id}`, time: delivery.arriveAt, tone: 'success', title: 'Груз доставлен', detail: `${order.title} принят станцией. +${delivery.reward} LCR.` })
+        const payout = Number.isFinite(delivery.reward) ? delivery.reward : order.reward
+        delivery.reward = payout; state.gameState.credits = (Number.isFinite(state.gameState.credits) ? state.gameState.credits : 0) + payout
+        state.gameState.score += Math.round(payout * (1 + delivery.risk)); state.gameState.rating = Math.min(100, state.gameState.rating + 2)
+        state.events.unshift({ id: `evt-ok-${delivery.id}`, time: delivery.arriveAt, tone: 'success', title: 'Заказ оплачен', detail: `${order.title} принят станцией. На баланс зачислено +${payout} LCR.` })
       }
     }
     if (state.gameState.time >= delivery.returnAt && delivery.status !== 'completed') {

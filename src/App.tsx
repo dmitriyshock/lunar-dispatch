@@ -4,14 +4,14 @@ import { EXPEDITION_END, routes, roverKinds, SOL_MINUTES, stations, terrainNames
 import { loadGame, normalizeSnapshot, resetGame, saveGame } from './db'
 import { buyRover, MAX_UPGRADE_LEVEL, roverCatalog, upgradeCost, upgradeDefinitions, upgradeRover } from './economy'
 import { advanceGame, createDelivery, forecastDelivery, formatClock, formatDuration, getRoute } from './gameLogic'
-import { getSectorLayout, lunarSectors } from './sectors'
+import { getSectorLayout, lunarSectors, pointOnRoute } from './sectors'
 import type { Difficulty, GameSettings, GameSnapshot, Order, Rover, UpgradeType } from './types'
 
 const statusOrder = { available: 'доступен', in_transit: 'в пути', delivered: 'доставлен', expired: 'просрочен', failed: 'сорван' }
 const statusRover = { ready: 'готов', delivery: 'доставка', returning: 'возврат', charging: 'зарядка', damaged: 'повреждён' }
 
-function Metric({ label, value, detail, tone = '' }: { label: string; value: string; detail?: string; tone?: string }) {
-  return <div className={`metric ${tone}`}><span>{label}</span><strong>{value}</strong>{detail && <small>{detail}</small>}</div>
+function Metric({ label, value, detail, tone = '', gain = 0 }: { label: string; value: string; detail?: string; tone?: string; gain?: number }) {
+  return <div className={`metric ${tone} ${gain ? 'credited' : ''}`}><span>{label}</span><strong>{value}</strong>{detail && <small>{detail}</small>}{gain > 0 && <em className="credit-gain" aria-live="polite">+{gain} LCR</em>}</div>
 }
 
 function App() {
@@ -25,7 +25,11 @@ function App() {
   const [menuView, setMenuView] = useState<'home' | 'settings'>('home')
   const [worldMapOpen, setWorldMapOpen] = useState(false)
   const [toast, setToast] = useState('')
+  const [creditGain, setCreditGain] = useState(0)
   const importRef = useRef<HTMLInputElement>(null)
+  const previousCredits = useRef<number | null>(null)
+  const toastTimer = useRef<number | null>(null)
+  const hasActiveDelivery = game?.deliveries.some(delivery => delivery.status === 'outbound' || delivery.status === 'returning' || delivery.status === 'failed') ?? false
 
   useEffect(() => { loadGame().then(setGame) }, [])
   useEffect(() => {
@@ -34,10 +38,10 @@ function App() {
     return () => window.clearTimeout(id)
   }, [game])
   useEffect(() => {
-    if (!game || game.gameState.ended || !game.deliveries.some(d => d.status === 'outbound' || d.status === 'returning' || d.status === 'failed')) return
+    if (!game || game.gameState.ended || !hasActiveDelivery) return
     const id = window.setInterval(() => setGame(current => current ? advanceGame(current, current.gameState.time + 18 * current.gameState.settings.simulationSpeed) : current), 1000)
     return () => window.clearInterval(id)
-  }, [game?.deliveries.length, game?.gameState.ended])
+  }, [hasActiveDelivery, game?.gameState.ended, game?.gameState.settings.simulationSpeed])
   useEffect(() => {
     if (!game) return
     const sector = Math.min(6, Math.floor(game.gameState.time / SOL_MINUTES))
@@ -47,6 +51,14 @@ function App() {
       if (next) setSelectedOrderId(next.id)
     }
   }, [game?.gameState.time, game?.orders.length])
+  useEffect(() => {
+    if (!game) return
+    const previous = previousCredits.current; previousCredits.current = game.gameState.credits
+    if (previous === null || game.gameState.credits <= previous) return
+    const gain = game.gameState.credits - previous; setCreditGain(gain); flash(`Заказ оплачен: +${gain} LCR`)
+    const pulse = window.setTimeout(() => setCreditGain(0), 1800)
+    return () => window.clearTimeout(pulse)
+  }, [game?.gameState.credits])
 
   const order = game?.orders.find(o => o.id === selectedOrderId) ?? null
   const rover = game?.rovers.find(r => r.id === selectedRoverId) ?? null
@@ -64,7 +76,10 @@ function App() {
   if (!game) return <main className="boot"><div className="boot-mark"><Radio /><span>LD</span></div><p>Поднимаем канал диспетчерской…</p></main>
   const clock = formatClock(game.gameState.time)
 
-  function flash(message: string) { setToast(message); window.setTimeout(() => setToast(''), 2600) }
+  function flash(message: string) {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+    setToast(message); toastTimer.current = window.setTimeout(() => { setToast(''); toastTimer.current = null }, 2600)
+  }
   function launch() {
     if (!game || !order || !rover || !route || !forecast?.canLaunch) return
     const delivery = createDelivery(game, order, rover, route, forecast)
@@ -83,6 +98,7 @@ function App() {
   function advance(minutes: number) { setGame(g => g ? advanceGame(g, g.gameState.time + minutes) : g) }
   function serviceRover(target: Rover, mode: 'charge' | 'repair') {
     if (target.status === 'delivery' || target.status === 'returning') return
+    if (mode === 'charge' && target.battery >= 100) { flash(`${target.name}: батарея уже заряжена`); return }
     if (mode === 'repair' && (game?.gameState.credits ?? 0) < 300) { flash('Недостаточно кредитов для ремонта'); return }
     setGame(prev => {
       if (!prev) return prev
@@ -93,6 +109,22 @@ function App() {
       next.events.unshift({ id: `evt-service-${Date.now()}`, time: next.gameState.time, tone: 'info', title: mode === 'charge' ? 'Зарядка завершена' : 'Ремонт завершён', detail: `${target.name} снова готов к работе.` })
       return next
     })
+  }
+  function chargeAllRovers() {
+    if (!game) return
+    const targets = game.rovers.filter(unit => unit.battery < 100 && unit.status !== 'delivery' && unit.status !== 'returning')
+    if (!targets.length) {
+      const away = game.rovers.some(unit => unit.status === 'delivery' || unit.status === 'returning')
+      flash(away ? 'Дождитесь возвращения транспорта на базу' : 'Весь транспорт уже заряжен'); return
+    }
+    setGame(previous => {
+      if (!previous) return previous
+      const next = advanceGame(previous, previous.gameState.time + 180)
+      const targetIds = new Set(targets.map(unit => unit.id)); next.rovers.forEach(unit => { if (targetIds.has(unit.id)) unit.battery = 100 })
+      next.events.unshift({ id: `evt-charge-all-${Date.now()}`, time: next.gameState.time, tone: 'success', title: 'Флот заряжен', detail: `${targets.length} ед. транспорта заряжено до 100%. Прошло 3 часа.` })
+      return next
+    })
+    flash(`Заряжено машин: ${targets.length}`)
   }
   function purchaseRover(catalogId: string) {
     if (!game) return
@@ -124,13 +156,14 @@ function App() {
       <div className="brand"><div className="brand-mark"><Radio size={18} /><span>LD</span></div><div><b>LUNAR DISPATCH</b><small>Сеть лунной логистики · SEL-00</small></div></div>
       <div className="mission-clock"><span>СОЛ <b>{String(clock.sol).padStart(2, '0')}</b> / 07</span><strong>{clock.text}</strong><div className="sol-progress"><i style={{ width: `${Math.min(100, (game.gameState.time / EXPEDITION_END) * 100)}%` }} /></div></div>
       <div className="top-metrics">
-        <Metric label="Лунные кредиты" value={game.gameState.credits.toLocaleString('ru-RU')} detail="LCR" tone="currency" />
+        <Metric label="Лунные кредиты" value={game.gameState.credits.toLocaleString('ru-RU')} detail="LCR" tone="currency" gain={creditGain} />
         <Metric label="Очки" value={game.gameState.score.toLocaleString('ru-RU')} />
         <Metric label="Рейтинг" value={`${game.gameState.rating}%`} tone={game.gameState.rating < 50 ? 'danger' : 'lime'} />
         <Metric label="На маршруте" value={String(activeDeliveries.length)} />
       </div>
       <div className="top-actions">
         <span className={`save-dot ${saved ? 'show' : ''}`}><Database size={13} /> сохранено</span>
+        <button className="charge-all-btn" onClick={chargeAllRovers} title="Зарядить весь транспорт на базе"><BatteryCharging /><span>Зарядить все</span></button>
         <button className="icon-btn" onClick={exportSave} title="Экспортировать сохранение"><Download /></button>
         <button className="icon-btn" onClick={() => importRef.current?.click()} title="Импортировать сохранение"><Upload /></button>
         <input ref={importRef} hidden type="file" accept="application/json" onChange={e => importSave(e.target.files?.[0])} />
@@ -249,7 +282,35 @@ function MainMenu({ game, view, onView, onContinue, onNew, onSettings }: { game:
 function SettingToggle({ label, detail, checked, onChange }: { label: string; detail: string; checked: boolean; onChange: (value: boolean) => void }) { return <label className="setting-toggle"><div><strong>{label}</strong><small>{detail}</small></div><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} /><i /></label> }
 
 function MoonOverview({ currentSector, onClose }: { currentSector: number; onClose: () => void }) {
-  return <div className="moon-overview-backdrop"><section className="moon-overview"><header><div><span className="eyebrow">ГЛОБАЛЬНАЯ НАВИГАЦИЯ</span><h2>Маршрут экспедиции</h2></div><button onClick={onClose}><XCircle /></button></header><div className="moon-layout"><div className="moon-globe"><div className="moon-crater c1"/><div className="moon-crater c2"/><div className="moon-crater c3"/>{lunarSectors.map((sector,index) => <div key={sector.id} className={`moon-sector ${index === currentSector ? 'current' : ''} ${index < currentSector ? 'visited' : ''}`} style={{ left:`${sector.moonX}%`, top:`${sector.moonY}%` }}><i>{index+1}</i><span>{sector.name}</span></div>)}</div><div className="sector-itinerary">{lunarSectors.map((sector,index) => <div key={sector.id} className={`${index === currentSector ? 'current' : ''} ${index < currentSector ? 'visited' : ''}`}><i>{index < currentSector ? <CheckCircle2 /> : index === currentSector ? <Radio /> : <MapPin />}</i><span>СОЛ {index+1}</span><strong>{sector.name}</strong><small>{sector.subtitle}</small></div>)}</div></div><footer><RouteIcon /> Каждый новый сол база перемещается в следующий регион. Локальные станции, рельеф и маршруты перестраиваются процедурно.</footer></section></div>
+  const active = lunarSectors[currentSector]; const routePoints = lunarSectors.map(sector => `${sector.moonX},${sector.moonY}`).join(' ')
+  return <div className="moon-overview-backdrop"><section className="moon-overview" role="dialog" aria-modal="true" aria-labelledby="moon-atlas-title">
+    <header><div><span className="eyebrow">ОРБИТАЛЬНАЯ КАРТОГРАФИЯ · LRO / SEL-NET</span><h2 id="moon-atlas-title">Атлас лунной экспедиции</h2></div><button onClick={onClose} aria-label="Закрыть карту Луны"><XCircle /></button></header>
+    <div className="atlas-status"><span><Radio /> ТЕКУЩАЯ ПОЗИЦИЯ</span><strong>{active.name}</strong><small>СОЛ {currentSector + 1} / 7 · {active.moonY.toFixed(1)}° N · {active.moonX.toFixed(1)}° E</small></div>
+    <div className="moon-layout"><div className="moon-atlas-panel">
+      <svg className="moon-atlas" viewBox="0 0 100 100" role="img" aria-label={`Карта Луны. Текущий сектор: ${active.name}`}>
+        <defs>
+          <radialGradient id="atlas-surface" cx="34%" cy="26%"><stop offset="0" stopColor="#c9d2cd"/><stop offset=".42" stopColor="#78847f"/><stop offset=".78" stopColor="#3c4745"/><stop offset="1" stopColor="#172020"/></radialGradient>
+          <linearGradient id="atlas-terminator" x1="0" x2="1"><stop offset=".56" stopColor="#020606" stopOpacity="0"/><stop offset="1" stopColor="#020606" stopOpacity=".88"/></linearGradient>
+          <clipPath id="lunar-disc"><circle cx="50" cy="50" r="45"/></clipPath>
+          <filter id="atlas-glow"><feGaussianBlur stdDeviation="1.1" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        </defs>
+        <circle className="atlas-orbit orbit-a" cx="50" cy="50" r="48"/><circle className="atlas-orbit orbit-b" cx="50" cy="50" r="46.5"/>
+        <g clipPath="url(#lunar-disc)">
+          <rect width="100" height="100" fill="#202a29"/><circle cx="50" cy="50" r="45" fill="url(#atlas-surface)"/>
+          <g className="lunar-maria"><path d="M15 31c8-13 18-18 29-16 7 1 8 8 4 14-4 7-2 11 3 17-7 5-15 4-22 1-10-4-16-8-14-16Z"/><path d="M48 32c5-11 17-15 27-8 8 6 8 15 2 22-7 8-19 7-26 2-5-4-7-9-3-16Z"/><path d="M26 55c9-5 22 0 24 10 2 9-6 18-17 17-13-2-18-20-7-27Z"/><path d="M54 55c9-6 23-2 27 8 4 11-5 23-17 22-9-1-18-9-17-18 0-5 2-9 7-12Z"/></g>
+          <g className="atlas-grid"><path d="M5 50h90M8 36c24 7 60 7 84 0M8 64c24-7 60-7 84 0M50 5c-9 24-9 66 0 90M50 5c9 24 9 66 0 90M23 10c-7 26-7 54 0 80M77 10c7 26 7 54 0 80"/></g>
+          <g className="atlas-craters"><circle cx="40" cy="47" r="5.8"/><circle cx="69" cy="31" r="4.2"/><circle cx="25" cy="68" r="5"/><circle cx="61" cy="72" r="3.6"/><circle cx="80" cy="55" r="2.5"/><circle cx="34" cy="24" r="2.2"/><circle cx="48" cy="84" r="2.7"/></g>
+          <rect width="100" height="100" fill="url(#atlas-terminator)"/><polyline className="expedition-trail-shadow" points={routePoints}/><polyline className="expedition-trail" points={routePoints}/>
+          {lunarSectors.map((sector,index) => <g key={sector.id} className={`atlas-sector ${index === currentSector ? 'current' : ''} ${index < currentSector ? 'visited' : ''}`} transform={`translate(${sector.moonX} ${sector.moonY})`}>
+            {index === currentSector && <circle className="sector-scan" r="4.6"/>}<circle className="sector-node" r="2.1"/><text y=".8">{index + 1}</text>{index === currentSector && <g className="atlas-label"><rect x="3.5" y="-5" width="21" height="8" rx="1"/><text x="5" y="-1.7">ВЫ ЗДЕСЬ</text><text className="sector-name" x="5" y="1.2">{sector.name.toUpperCase()}</text></g>}
+          </g>)}
+        </g>
+        <path className="atlas-limb" d="M50 5a45 45 0 1 0 0 90a45 45 0 1 0 0-90Z"/><text className="atlas-north" x="50" y="2.8">N · 000°</text><text className="atlas-scale" x="4" y="97">⊢──── 500 KM ────⊣</text>
+      </svg>
+      <div className="atlas-readout"><span><i className="live-dot"/> ОРБИТАЛЬНЫЕ ДАННЫЕ АКТУАЛЬНЫ</span><span>МАСШТАБ 1:8 400 000</span><span>БЛИЖНЯЯ СТОРОНА</span></div>
+    </div><div className="sector-itinerary"><div className="itinerary-title"><span>МАРШРУТ МИССИИ</span><strong>{currentSector + 1} из 7 секторов</strong></div>{lunarSectors.map((sector,index) => <div key={sector.id} className={`${index === currentSector ? 'current' : ''} ${index < currentSector ? 'visited' : ''}`}><i>{index < currentSector ? <CheckCircle2 /> : index === currentSector ? <Radio /> : <MapPin />}</i><span>СОЛ {String(index+1).padStart(2,'0')}</span><strong>{sector.name}</strong><small>{sector.subtitle}</small></div>)}</div></div>
+    <footer><RouteIcon /> На рассвете нового сола база перебрасывается в следующий регион; локальная сеть станций и все трассы строятся заново.</footer>
+  </section></div>
 }
 
 function HangarPanel({ game, selectedRover, onSelect, onUpgrade, onBuy }: { game: GameSnapshot; selectedRover: Rover | null; onSelect: (id: string) => void; onUpgrade: (type: UpgradeType) => void; onBuy: (id: string) => void }) {
@@ -292,12 +353,13 @@ function LunarMap({ game, selectedOrder, onSelectStation }: { game: GameSnapshot
       <path className="shadow-zone" d="M0 39C13 35 18 42 29 52S25 70 8 75L0 76z"/><path className="shadow-zone second" d="M73 42c15-7 27 1 27 1v29c-13 4-20-2-25-10s-10-14-2-20z"/>
       <g className="rocks"><path d="M7 47l2-5 3 5zM14 62l3-6 3 6zM83 48l3-6 3 6zM91 63l2-5 3 5z"/></g>
       <g className="routes">{layout.routes.map(route => <path key={route.id} d={route.path} className={`${selectedRoute?.id === route.id ? 'selected' : ''} ${route.terrain}`} />)}</g>
-      {game.deliveries.filter(d => d.status !== 'completed').map(d => {
-        const dest = layout.stations.find(s => s.id === game.orders.find(o => o.id === d.orderId)?.stationId)!
+      {game.deliveries.filter(d => d.status !== 'completed' && (game.orders.find(o => o.id === d.orderId)?.sector ?? 0) === sectorIndex).map(d => {
+        const order = game.orders.find(o => o.id === d.orderId); const dest = layout.stations.find(s => s.id === order?.stationId); const route = layout.routes.find(item => item.stationId === order?.stationId)
+        if (!dest || !route) return null
         const outward = game.gameState.time < d.arriveAt
         const segment = outward ? (game.gameState.time - d.departAt) / (d.arriveAt - d.departAt) : 1 - ((game.gameState.time - d.arriveAt) / (d.returnAt - d.arriveAt))
-        const p = Math.max(0, Math.min(1, segment)); const x = layout.base.x + (dest.x - layout.base.x) * p; const y = layout.base.y + (dest.y - layout.base.y) * p
-        return <g key={d.id} className="moving-rover" transform={`translate(${x} ${y})`}><circle r="2.4"/><path d="M-1.6-1h3.2v2h-3.2zM-1.2 1.5a.7.7 0 1 0 0-1.4.7.7 0 0 0 0 1.4zm2.4 0a.7.7 0 1 0 0-1.4.7.7 0 0 0 0 1.4z"/></g>
+        const p = Math.max(0, Math.min(1, segment)); const position = pointOnRoute(route, layout.base, dest, p, !outward)
+        return <g key={d.id} className="moving-rover" transform={`translate(${position.x} ${position.y}) rotate(${position.angle})`}><circle r="2.4"/><path d="M-1.6-1h3.2v2h-3.2zM-1.2 1.5a.7.7 0 1 0 0-1.4.7.7 0 0 0 0 1.4zm2.4 0a.7.7 0 1 0 0-1.4.7.7 0 0 0 0 1.4z"/></g>
       })}
       <g className="base-node" transform={`translate(${layout.base.x} ${layout.base.y})`} filter="url(#glow)"><circle r="6"/><path d="M-4 2V-2l4-3 4 3v4zM-6 3h12"/><text y="10">SEL-{String(sectorIndex).padStart(2,'0')}</text></g>
       {layout.stations.map(st => {

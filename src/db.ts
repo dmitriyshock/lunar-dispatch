@@ -41,6 +41,14 @@ export async function loadGame(database = db): Promise<GameSnapshot> {
 
 export async function resetGame(seed = Date.now() % 1000000, settings?: GameSettings) { const fresh = createNewGame(seed, settings); await saveGame(fresh); return fresh }
 export function normalizeSnapshot(snapshot: GameSnapshot): GameSnapshot {
-  return { ...snapshot, schemaVersion: 2, rovers: snapshot.rovers.map(normalizeRover), orders: snapshot.orders.map(order => ({ ...order, sector: order.sector ?? 0 })), gameState: { ...snapshot.gameState, orderSequence: snapshot.gameState.orderSequence ?? 0, settings: { ...defaultSettings, ...(snapshot.gameState.settings ?? {}) } } }
+  const orders = snapshot.orders.map(order => ({ ...order, sector: order.sector ?? 0 }))
+  return {
+    ...snapshot,
+    schemaVersion: 2,
+    rovers: snapshot.rovers.map(normalizeRover),
+    orders,
+    deliveries: snapshot.deliveries.map(delivery => ({ ...delivery, reward: Number.isFinite(delivery.reward) ? delivery.reward : orders.find(order => order.id === delivery.orderId)?.reward ?? 0 })),
+    gameState: { ...snapshot.gameState, credits: Number.isFinite(snapshot.gameState.credits) ? snapshot.gameState.credits : 0, orderSequence: snapshot.gameState.orderSequence ?? 0, settings: { ...defaultSettings, ...(snapshot.gameState.settings ?? {}) } },
+  }
 }
 export { LunarDatabase }

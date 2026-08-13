@@ -3,7 +3,7 @@ import { createNewGame, routes } from '../data'
 import { LunarDatabase, loadGame, saveGame } from '../db'
 import { advanceGame, createDelivery, forecastDelivery } from '../gameLogic'
 import { buyRover, upgradeRover } from '../economy'
-import { getSectorLayout } from '../sectors'
+import { getSectorLayout, pointOnRoute } from '../sectors'
 import type { Order, Rover } from '../types'
 
 describe('игровые ограничения и расчёты', () => {
@@ -66,8 +66,10 @@ describe('игровые ограничения и расчёты', () => {
     expect(result.orders.find(o => o.id === order.id)?.status).toBe('delivered')
     expect(result.rovers.find(r => r.id === rover.id)?.status).toBe('ready')
     expect(result.rovers.find(r => r.id === rover.id)?.battery).toBeLessThan(100)
-    expect(result.gameState.credits).toBeGreaterThan(snapshot.gameState.credits)
+    expect(result.gameState.credits).toBe(snapshot.gameState.credits + delivery.reward)
     expect(result.gameState.rating).toBeGreaterThan(snapshot.gameState.rating)
+    const repeated = advanceGame(result, delivery.returnAt + 30)
+    expect(repeated.gameState.credits).toBe(result.gameState.credits)
   })
 
   it('просроченный заказ снижает рейтинг ровно один раз', () => {
@@ -128,6 +130,15 @@ describe('экономика, новые заказы и секторы', () => 
     expect(second.sector.id).not.toBe(first.sector.id)
     expect(second.routes[0].path).not.toBe(first.routes[0].path)
     expect(second.stations[0].x).not.toBe(first.stations[0].x)
+  })
+
+  it('транспорт движется по той же квадратичной кривой, что и пунктир', () => {
+    const layout = getSectorLayout(0, 777); const route = layout.routes[0]; const destination = layout.stations.find(station => station.id === route.stationId)!
+    const midpoint = pointOnRoute(route, layout.base, destination, .5)
+    const expectedX = .25 * layout.base.x + .5 * route.controlX! + .25 * destination.x
+    const expectedY = .25 * layout.base.y + .5 * route.controlY! + .25 * destination.y
+    expect(midpoint.x).toBeCloseTo(expectedX, 8); expect(midpoint.y).toBeCloseTo(expectedY, 8)
+    expect(route.path).toContain(`Q${route.controlX} ${route.controlY}`)
   })
 
   it('сложность меняет риск и выплату', () => {

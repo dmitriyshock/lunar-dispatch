@@ -3,6 +3,7 @@ import type { Route, Station, Terrain } from './types'
 
 export interface LunarSector { id: string; name: string; subtitle: string; moonX: number; moonY: number; accent: string }
 export interface SectorLayout { sector: LunarSector; base: { x: number; y: number }; stations: Station[]; routes: Route[] }
+export interface RoutePoint { x: number; y: number; angle: number }
 
 export const lunarSectors: LunarSector[] = [
   { id: 'imbrium', name: 'Море Дождей', subtitle: 'Равнина Имбриум', moonX: 37, moonY: 31, accent: '#a8d5d5' },
@@ -28,9 +29,19 @@ export function getSectorLayout(solIndex: number, seed: number): SectorLayout {
   const localRoutes = localStations.map((station, stationIndex): Route => {
     const middleX = (base.x + station.x) / 2 + (rng() - .5) * 13; const middleY = (base.y + station.y) / 2 + (rng() - .5) * 13
     const terrain = station.terrain; const distance = Math.round(15 + Math.hypot(station.x - base.x, station.y - base.y) * .38 + rng() * 8)
-    return { ...routes[stationIndex], id: `${sector.id}-${station.id}`, stationId: station.id, distance, terrain, danger: terrain === 'shadow' ? .32 + rng() * .13 : terrain === 'crater' ? .2 + rng() * .1 : .06 + rng() * .06, label: `${sector.name}: маршрут ${stationIndex + 1}`, path: `M${base.x.toFixed(1)} ${base.y.toFixed(1)} Q${middleX.toFixed(1)} ${middleY.toFixed(1)} ${station.x.toFixed(1)} ${station.y.toFixed(1)}` }
+    return { ...routes[stationIndex], id: `${sector.id}-${station.id}`, stationId: station.id, distance, terrain, danger: terrain === 'shadow' ? .32 + rng() * .13 : terrain === 'crater' ? .2 + rng() * .1 : .06 + rng() * .06, label: `${sector.name}: маршрут ${stationIndex + 1}`, controlX: middleX, controlY: middleY, path: `M${base.x} ${base.y} Q${middleX} ${middleY} ${station.x} ${station.y}` }
   })
   return { sector, base, stations: localStations, routes: localRoutes }
 }
 
 export function getSectorRoute(stationId: string, sectorIndex: number, seed: number) { return getSectorLayout(sectorIndex, seed).routes.find(route => route.stationId === stationId)! }
+
+export function pointOnRoute(route: Route, start: { x: number; y: number }, end: { x: number; y: number }, progress: number, returning = false): RoutePoint {
+  const t = Math.max(0, Math.min(1, progress)); const inverse = 1 - t
+  const control = { x: route.controlX ?? (start.x + end.x) / 2, y: route.controlY ?? (start.y + end.y) / 2 }
+  const x = inverse * inverse * start.x + 2 * inverse * t * control.x + t * t * end.x
+  const y = inverse * inverse * start.y + 2 * inverse * t * control.y + t * t * end.y
+  const dx = 2 * inverse * (control.x - start.x) + 2 * t * (end.x - control.x)
+  const dy = 2 * inverse * (control.y - start.y) + 2 * t * (end.y - control.y)
+  return { x, y, angle: Math.atan2(returning ? -dy : dy, returning ? -dx : dx) * 180 / Math.PI }
+}
