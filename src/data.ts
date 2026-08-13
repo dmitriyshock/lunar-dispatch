@@ -1,4 +1,4 @@
-import type { GameSnapshot, Order, Route, Rover, Station } from './types'
+import type { GameSettings, GameSnapshot, Order, Route, Rover, Station } from './types'
 
 export const SOL_MINUTES = 24 * 60
 export const EXPEDITION_END = 7 * SOL_MINUTES
@@ -25,9 +25,9 @@ export const routes: Route[] = [
 ]
 
 export const initialRovers: Rover[] = [
-  { id: 'rv-scout', name: 'Искра', kind: 'scout', battery: 100, capacity: 45, speed: 17, energyRate: .72, status: 'ready', condition: 100 },
-  { id: 'rv-hauler', name: 'Атлас', kind: 'hauler', battery: 100, capacity: 180, speed: 9, energyRate: .86, status: 'ready', condition: 100 },
-  { id: 'rv-path', name: 'Следопыт', kind: 'pathfinder', battery: 100, capacity: 95, speed: 13, energyRate: .78, status: 'ready', condition: 100 },
+  { id: 'rv-scout', name: 'Искра', model: 'SCT-11', kind: 'scout', battery: 100, capacity: 45, speed: 17, energyRate: .72, status: 'ready', condition: 100, upgrades: { engine: 0, battery: 0, cargo: 0, armor: 0 } },
+  { id: 'rv-hauler', name: 'Атлас', model: 'HLR-90', kind: 'hauler', battery: 100, capacity: 180, speed: 9, energyRate: .86, status: 'ready', condition: 100, upgrades: { engine: 0, battery: 0, cargo: 0, armor: 0 } },
+  { id: 'rv-path', name: 'Следопыт', model: 'PTH-42', kind: 'pathfinder', battery: 100, capacity: 95, speed: 13, energyRate: .78, status: 'ready', condition: 100, upgrades: { engine: 0, battery: 0, cargo: 0, armor: 0 } },
 ]
 
 export const initialOrders: Order[] = [
@@ -43,14 +43,16 @@ export const initialOrders: Order[] = [
   { id: 'o10', title: 'Спектрометр', cargo: 'Хрупкий оптический комплекс', stationId: 'e5', weight: 22, reward: 710, deadline: 1860, urgency: 'priority', risk: .14, status: 'available' },
 ]
 
-export function createNewGame(seed = 731942): GameSnapshot {
+export const defaultSettings: GameSettings = { difficulty: 'standard', simulationSpeed: 1, reducedMotion: false, dynamicOrders: true, tooltips: true }
+
+export function createNewGame(seed = 731942, settings: GameSettings = defaultSettings): GameSnapshot {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     rovers: structuredClone(initialRovers),
     orders: structuredClone(initialOrders),
     deliveries: [],
     events: [{ id: 'evt-start', time: 0, tone: 'info', title: 'Экспедиция началась', detail: 'Смена 01 принята. Флот готов к назначению.' }],
-    gameState: { time: 0, credits: 2400, score: 0, rating: 92, seed, ended: false, sound: false },
+    gameState: { time: 0, credits: 2400, score: 0, rating: 92, seed, orderSequence: 0, ended: false, sound: false, settings: structuredClone(settings) },
   }
 }
 

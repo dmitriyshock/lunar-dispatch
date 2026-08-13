@@ -1,10 +1,17 @@
 import { EXPEDITION_END, routes, SOL_MINUTES } from './data'
-import type { Delivery, Forecast, GameSnapshot, Order, Rover, Route } from './types'
+import { appendGeneratedOrders } from './orderGenerator'
+import { getSectorRoute } from './sectors'
+import type { Delivery, Difficulty, Forecast, GameSnapshot, Order, Rover, Route } from './types'
 
 const terrain = {
   plain: { energy: 1, speed: 1, risk: 1 },
   crater: { energy: 1.28, speed: .76, risk: 1.35 },
   shadow: { energy: 1.42, speed: .67, risk: 1.62 },
+}
+export const difficultyModifiers: Record<Difficulty, { risk: number; reward: number; penalty: number }> = {
+  relaxed: { risk: .78, reward: 1.12, penalty: .7 },
+  standard: { risk: 1, reward: 1, penalty: 1 },
+  veteran: { risk: 1.2, reward: .94, penalty: 1.25 },
 }
 
 export const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
@@ -15,7 +22,7 @@ export const formatClock = (minutes: number) => {
 }
 export const formatDuration = (minutes: number) => `${Math.floor(minutes / 60)}ч ${Math.round(minutes % 60)}м`
 
-export function forecastDelivery(order: Order, rover: Rover, route: Route, now: number): Forecast {
+export function forecastDelivery(order: Order, rover: Rover, route: Route, now: number, difficulty: Difficulty = 'standard'): Forecast {
   const payloadRatio = order.weight / rover.capacity
   const mods = terrain[route.terrain]
   const pathfinder = rover.kind === 'pathfinder' && route.terrain !== 'plain'
@@ -24,7 +31,9 @@ export function forecastDelivery(order: Order, rover: Rover, route: Route, now: 
   const outboundDuration = (route.distance / Math.max(effectiveSpeed, 2)) * 60
   const duration = outboundDuration * 2 + 24
   const energyCost = route.distance * 2 * rover.energyRate * (1 + payloadRatio * .58) * mods.energy * (pathfinder ? .84 : 1)
-  const risk = clamp((route.danger + order.risk + payloadRatio * .075) * mods.risk * (pathfinder ? .58 : 1), .02, .88)
+  const armorFactor = Math.pow(.88, rover.upgrades?.armor ?? 0)
+  const difficultyMod = difficultyModifiers[difficulty]
+  const risk = clamp((route.danger + order.risk + payloadRatio * .075) * mods.risk * (pathfinder ? .58 : 1) * armorFactor * difficultyMod.risk, .02, .88)
   const successChance = 1 - risk
   const arrivalAt = now + outboundDuration
   const returnAt = now + duration
@@ -39,9 +48,9 @@ export function forecastDelivery(order: Order, rover: Rover, route: Route, now: 
   const notes = [
     `Груз использует ${Math.round(payloadRatio * 100)}% грузоподъёмности`,
     `${route.label}: ${route.distance} км в одну сторону`,
-    pathfinder ? 'Следопыт снижает риск и расход на сложном рельефе' : scout ? 'Scout получает бонус скорости на короткой равнине' : `Рельеф: множитель энергии ×${mods.energy.toFixed(2)}`,
+    (rover.upgrades?.armor ?? 0) > 0 ? `Защита корпуса снижает риск: уровень ${rover.upgrades.armor}` : pathfinder ? 'Следопыт снижает риск и расход на сложном рельефе' : scout ? 'Scout получает бонус скорости на короткой равнине' : `Рельеф: множитель энергии ×${mods.energy.toFixed(2)}`,
   ]
-  return { payloadRatio, energyCost, duration, outboundDuration, risk, successChance, expectedReward: Math.round(order.reward * (1 + risk * .18)), arrivalAt, returnAt, canLaunch: reasons.length === 0, reasons, notes }
+  return { payloadRatio, energyCost, duration, outboundDuration, risk, successChance, expectedReward: Math.round(order.reward * (1 + risk * .18) * difficultyMod.reward), arrivalAt, returnAt, canLaunch: reasons.length === 0, reasons, notes }
 }
 
 export function seededRandom(seed: number) {
@@ -56,7 +65,7 @@ export function createDelivery(snapshot: GameSnapshot, order: Order, rover: Rove
 }
 
 export function advanceGame(input: GameSnapshot, targetTime: number): GameSnapshot {
-  const state = structuredClone(input)
+  let state = structuredClone(input)
   const previous = state.gameState.time
   state.gameState.time = Math.min(targetTime, EXPEDITION_END)
   for (const delivery of state.deliveries) {
@@ -66,13 +75,13 @@ export function advanceGame(input: GameSnapshot, targetTime: number): GameSnapsh
       delivery.outcomeApplied = true
       const late = delivery.arriveAt > order.deadline
       if (delivery.incident || late) {
-        order.status = 'failed'; delivery.status = 'failed'; rover.condition = Math.max(35, rover.condition - 18)
-        state.gameState.rating = Math.max(0, state.gameState.rating - 8)
+        order.status = 'failed'; delivery.status = 'failed'; rover.condition = Math.max(35, rover.condition - 18 * Math.pow(.85, rover.upgrades?.armor ?? 0))
+        state.gameState.rating = Math.max(0, state.gameState.rating - Math.round(8 * difficultyModifiers[state.gameState.settings.difficulty].penalty))
         state.events.unshift({ id: `evt-fail-${delivery.id}`, time: delivery.arriveAt, tone: 'danger', title: 'Доставка сорвана', detail: delivery.incident ? `${rover.name}: повреждение груза на опасном участке.` : 'Груз прибыл после дедлайна.' })
       } else {
         order.status = 'delivered'; delivery.status = 'returning'; rover.status = 'returning'
         state.gameState.credits += delivery.reward; state.gameState.score += Math.round(delivery.reward * (1 + delivery.risk)); state.gameState.rating = Math.min(100, state.gameState.rating + 2)
-        state.events.unshift({ id: `evt-ok-${delivery.id}`, time: delivery.arriveAt, tone: 'success', title: 'Груз доставлен', detail: `${order.title} принят станцией. +${delivery.reward} кр.` })
+        state.events.unshift({ id: `evt-ok-${delivery.id}`, time: delivery.arriveAt, tone: 'success', title: 'Груз доставлен', detail: `${order.title} принят станцией. +${delivery.reward} LCR.` })
       }
     }
     if (state.gameState.time >= delivery.returnAt && delivery.status !== 'completed') {
@@ -81,17 +90,23 @@ export function advanceGame(input: GameSnapshot, targetTime: number): GameSnapsh
       state.events.unshift({ id: `evt-return-${delivery.id}`, time: delivery.returnAt, tone: rover.status === 'ready' ? 'info' : 'warning', title: 'Ровер вернулся', detail: `${rover.name}: батарея ${Math.round(rover.battery)}%, состояние ${Math.round(rover.condition)}%.` })
     }
   }
+  const previousSol = Math.floor(previous / SOL_MINUTES)
+  const currentSol = Math.floor(state.gameState.time / SOL_MINUTES)
+  for (let sol = previousSol + 1; sol <= Math.min(currentSol, 6) && state.gameState.settings.dynamicOrders; sol += 1) {
+    const count = 2 + Math.floor(seededRandom(state.gameState.seed + sol * 313)() * 2)
+    state = appendGeneratedOrders(state, sol * SOL_MINUTES, count)
+    state.events.unshift({ id: `evt-sol-${sol}`, time: sol * SOL_MINUTES, tone: 'info', title: `Началась смена ${sol + 1}`, detail: 'Диспетчерская сводка обновлена, новые заявки добавлены.' })
+  }
   for (const order of state.orders) {
-    if (order.status === 'available' && order.deadline <= state.gameState.time) {
-      order.status = 'expired'; state.gameState.rating = Math.max(0, state.gameState.rating - 5)
-      state.events.unshift({ id: `evt-exp-${order.id}`, time: order.deadline, tone: 'warning', title: 'Заказ просрочен', detail: `${order.title}: рейтинг базы снижен на 5.` })
+    const leftBehind = order.status === 'available' && (order.sector ?? 0) < currentSol
+    if (order.status === 'available' && (order.deadline <= state.gameState.time || leftBehind)) {
+      const penalty = leftBehind ? 1 : Math.round(5 * difficultyModifiers[state.gameState.settings.difficulty].penalty)
+      order.status = 'expired'; state.gameState.rating = Math.max(0, state.gameState.rating - penalty)
+      state.events.unshift({ id: `evt-exp-${order.id}`, time: leftBehind ? currentSol * SOL_MINUTES : order.deadline, tone: 'warning', title: leftBehind ? 'Сектор покинут' : 'Заказ просрочен', detail: `${order.title}: рейтинг базы снижен на ${penalty}.` })
     }
   }
   if (state.gameState.time >= EXPEDITION_END || state.gameState.rating <= 25) state.gameState.ended = true
-  if (Math.floor(previous / SOL_MINUTES) !== Math.floor(state.gameState.time / SOL_MINUTES) && !state.gameState.ended) {
-    state.events.unshift({ id: `evt-sol-${state.gameState.time}`, time: state.gameState.time, tone: 'info', title: `Началась смена ${formatClock(state.gameState.time).sol}`, detail: 'Диспетчерская сводка обновлена.' })
-  }
   return state
 }
 
-export function getRoute(order: Order) { return routes.find(r => r.stationId === order.stationId)! }
+export function getRoute(order: Order, seed = 731942) { return getSectorRoute(order.stationId, order.sector ?? 0, seed) }

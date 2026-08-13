@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createNewGame, routes } from '../data'
 import { LunarDatabase, loadGame, saveGame } from '../db'
 import { advanceGame, createDelivery, forecastDelivery } from '../gameLogic'
+import { buyRover, upgradeRover } from '../economy'
+import { getSectorLayout } from '../sectors'
 import type { Order, Rover } from '../types'
 
 describe('игровые ограничения и расчёты', () => {
@@ -90,5 +92,50 @@ describe('IndexedDB', () => {
     expect(restored.gameState.credits).toBe(7777)
     expect(restored.rovers.find(r => r.id === snapshot.rovers[0].id)?.battery).toBe(43)
     expect(restored.orders).toHaveLength(10)
+  })
+})
+
+describe('экономика, новые заказы и секторы', () => {
+  it('покупает транспорт и списывает LCR', () => {
+    const snapshot = createNewGame(); const result = buyRover(snapshot, 'swift-x4')
+    expect(result.ok).toBe(true)
+    expect(result.game.rovers).toHaveLength(4)
+    expect(result.game.gameState.credits).toBe(1150)
+  })
+
+  it('прокачка реально меняет характеристики', () => {
+    const snapshot = createNewGame(); const rover = snapshot.rovers[0]
+    const result = upgradeRover(snapshot, rover.id, 'cargo')
+    expect(result.ok).toBe(true)
+    expect(result.game.rovers[0].capacity).toBe(rover.capacity + 15)
+    expect(result.game.rovers[0].upgrades.cargo).toBe(1)
+  })
+
+  it('новый сол создаёт новые заказы без дубликатов', () => {
+    const snapshot = createNewGame(777)
+    const nextSol = advanceGame(snapshot, 1440)
+    const generated = nextSol.orders.filter(order => order.id.startsWith('gen-'))
+    expect(generated.length).toBeGreaterThanOrEqual(2)
+    expect(generated.every(order => order.sector === 1 && order.status === 'available')).toBe(true)
+    expect(new Set(generated.map(order => order.title)).size).toBe(generated.length)
+    expect(nextSol.gameState.rating).toBe(82)
+    const repeated = advanceGame(nextSol, 1450)
+    expect(repeated.orders.filter(order => order.id.startsWith('gen-'))).toHaveLength(generated.length)
+  })
+
+  it('каждый сол получает другую геометрию карты', () => {
+    const first = getSectorLayout(0, 777); const second = getSectorLayout(1, 777)
+    expect(second.sector.id).not.toBe(first.sector.id)
+    expect(second.routes[0].path).not.toBe(first.routes[0].path)
+    expect(second.stations[0].x).not.toBe(first.stations[0].x)
+  })
+
+  it('сложность меняет риск и выплату', () => {
+    const snapshot = createNewGame(); const order = snapshot.orders[0]; const rover = snapshot.rovers[0]
+    const route = getSectorLayout(0, snapshot.gameState.seed).routes.find(item => item.stationId === order.stationId)!
+    const relaxed = forecastDelivery(order, rover, route, 0, 'relaxed')
+    const veteran = forecastDelivery(order, rover, route, 0, 'veteran')
+    expect(veteran.risk).toBeGreaterThan(relaxed.risk)
+    expect(relaxed.expectedReward).toBeGreaterThan(veteran.expectedReward)
   })
 })
